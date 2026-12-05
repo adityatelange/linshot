@@ -171,6 +171,14 @@ pub fn launch_uri(uri: &str) -> Result<(), glib::Error> {
     gio::AppInfo::launch_default_for_uri(uri, context.as_ref())
 }
 
+/// A non-interactive portal screenshot the desktop refused ("portal error 2":
+/// GNOME will not show its permission dialog to an app that has no focused
+/// window, which is the case for a shortcut or a hidden launcher). The
+/// portal's own screenshot UI does not need that permission, so ask it.
+fn needs_portal_ui(wayland: bool, interactive: bool, err: &str) -> bool {
+    wayland && !interactive && err.contains("portal: portal error 2")
+}
+
 fn parse(args: &[String], cwd: &Path) -> Result<Vec<Cmd>, String> {
     let mut mode = None;
     let mut files = Vec::new();
@@ -481,6 +489,7 @@ fn startup(app: &gtk::Application) {
         });
     }
     app.add_action(&open_file);
+    config::migrate_autostart();
 
     *ctx.tray.borrow_mut() = Some(tray::spawn(tx.clone()));
     apply_theme(&ctx);
@@ -786,6 +795,11 @@ fn capture(ctx: &Rc<Ctx>, req: Req) {
             let t = std::time::Instant::now();
             let (g, interactive) = match capture::grab(interactive, cursor) {
                 Err(e) if interactive && !e.contains("cancelled") => (capture::grab(false, cursor), false),
+                Err(e) if needs_portal_ui(wayland, interactive, &e) => {
+                    eprintln!("linshot: the desktop refused a silent screenshot, using its screenshot dialog instead");
+                    // what the user picks there is the result: no second selection
+                    (capture::grab(true, cursor), true)
+                }
                 r => (r, interactive),
             };
             trace("grab", t);
@@ -1149,4 +1163,20 @@ fn show_control(ctx: &Rc<Ctx>) {
     });
     win.present();
     *ctx.control.borrow_mut() = Some(win);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_portal_screenshots_fall_back_to_the_portal_ui() {
+        let refused = "wlr-screencopy: compositor has no wlr-screencopy support; no Wayland screenshot backend worked: portal: portal error 2; grim failed";
+        assert!(needs_portal_ui(true, false, refused));
+        // not on X11, not when the portal UI was already asked, not for other errors
+        assert!(!needs_portal_ui(false, false, refused));
+        assert!(!needs_portal_ui(true, true, refused));
+        assert!(!needs_portal_ui(true, false, "portal: cancelled"));
+        assert!(!needs_portal_ui(true, false, "no Wayland screenshot backend worked: grim failed"));
+    }
 }

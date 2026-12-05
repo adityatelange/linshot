@@ -223,7 +223,7 @@ pub fn show(ctx: &Rc<Ctx>) {
     let g = Group::new("General");
     let theme = dropdown(&THEMES.map(|t| t.1), THEMES.iter().position(|t| t.0 == cfg.theme).unwrap_or(0));
     g.row("Appearance", None, &theme);
-    let (auto, _) = g.switch("Start at login", Some("Keeps the tray icon and shortcuts ready"), config::autostart_path().exists());
+    let (auto, _) = g.switch("Start at login", Some("Keeps the tray icon and shortcuts ready"), config::autostart_enabled());
     page.append(&g.root);
 
     // ------------------------------------------------------------ about

@@ -195,30 +195,57 @@ pub fn shellexpand(s: &str) -> String {
     s.to_string()
 }
 
-const AUTOSTART_FILE: &str = "linshot.desktop";
+/// Named like the installed desktop file (the application ID): the desktop
+/// and xdg-desktop-portal take the app's identity from it when the session
+/// autostarts it, and a different name gives a different identity
+/// ("linshot"), which has none of the permissions granted to the app.
+const AUTOSTART_FILE: &str = "io.github.linshot.Linshot.desktop";
+/// What versions up to 0.4 called it.
+const LEGACY_AUTOSTART_FILE: &str = "linshot.desktop";
 
-pub fn autostart_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("autostart")
-        .join(AUTOSTART_FILE)
+fn autostart_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("autostart")
+}
+
+/// Whether Linshot starts at login (under either file name).
+pub fn autostart_enabled() -> bool {
+    let d = autostart_dir();
+    d.join(AUTOSTART_FILE).exists() || d.join(LEGACY_AUTOSTART_FILE).exists()
+}
+
+/// Moves an autostart entry made by an older version to the current name.
+pub fn migrate_autostart() {
+    if let Err(e) = migrate_autostart_in(&autostart_dir()) {
+        eprintln!("linshot: could not update the autostart entry: {e}");
+    }
+}
+
+fn migrate_autostart_in(dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.join(LEGACY_AUTOSTART_FILE).exists() {
+        set_autostart_in(dir, true)?; // writes the current name, drops the old
+    }
+    Ok(())
 }
 
 pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
-    let p = autostart_path();
+    set_autostart_in(&autostart_dir(), enabled)
+}
+
+fn set_autostart_in(dir: &std::path::Path, enabled: bool) -> std::io::Result<()> {
+    let remove = |name: &str| match std::fs::remove_file(dir.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    // an entry under the old name would start a second copy
+    remove(LEGACY_AUTOSTART_FILE)?;
     if enabled {
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
+        std::fs::create_dir_all(dir)?;
         std::fs::write(
-            p,
+            dir.join(AUTOSTART_FILE),
             "[Desktop Entry]\nType=Application\nName=Linshot\nExec=linshot --tray\nIcon=linshot\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
         )
     } else {
-        match std::fs::remove_file(p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        remove(AUTOSTART_FILE)
     }
 }
 
@@ -263,6 +290,37 @@ mod tests {
         }
         assert_eq!(file_stem("a/b_%Y", t), format!("a_b_{}", t.format("%Y")));
         assert!(format_pattern("%Q", t).is_none());
+    }
+
+    #[test]
+    fn autostart_uses_the_app_id_and_replaces_the_old_name() {
+        let dir = std::env::temp_dir().join(format!("ls-autostart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = dir.join("io.github.linshot.Linshot.desktop");
+        let old = dir.join("linshot.desktop");
+        // an entry from 0.4: moved to the app ID name, no second copy left
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&old, "[Desktop Entry]\n").unwrap();
+        migrate_autostart_in(&dir).unwrap();
+        assert!(new.exists() && !old.exists());
+        assert!(std::fs::read_to_string(&new).unwrap().contains("Exec=linshot --tray"));
+        // nothing to migrate: nothing created
+        std::fs::remove_file(&new).unwrap();
+        migrate_autostart_in(&dir).unwrap();
+        assert!(!new.exists());
+        // enabling replaces an old entry, disabling removes both
+        std::fs::write(&old, "x").unwrap();
+        set_autostart_in(&dir, true).unwrap();
+        assert!(new.exists() && !old.exists());
+        std::fs::write(&old, "x").unwrap();
+        set_autostart_in(&dir, false).unwrap();
+        assert!(!new.exists() && !old.exists());
+        // disabling when there is none is fine, and so is a missing folder
+        set_autostart_in(&dir, false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        set_autostart_in(&dir, true).unwrap();
+        assert!(new.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
