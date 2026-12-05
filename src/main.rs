@@ -23,7 +23,7 @@ mod tray;
 use cairo::ImageSurface;
 use config::{AfterCapture, Config};
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::collections::HashMap;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -162,6 +162,14 @@ Linshot runs as a single background instance with a tray icon. On X11 it
 grabs the Print key itself; on Wayland bind the commands above to keys in
 your desktop's keyboard settings, e.g.  Print → linshot region
 ";
+
+/// Opens a file or web address in its default application. Goes through the
+/// display's launch context so the desktop's startup notification (Wayland
+/// activation token) reaches the app being started.
+pub fn launch_uri(uri: &str) -> Result<(), glib::Error> {
+    let context = gdk::Display::default().map(|d| d.app_launch_context());
+    gio::AppInfo::launch_default_for_uri(uri, context.as_ref())
+}
 
 fn parse(args: &[String], cwd: &Path) -> Result<Vec<Cmd>, String> {
     let mut mode = None;
@@ -459,12 +467,19 @@ fn startup(app: &gtk::Application) {
     gtk::Window::set_default_icon_name("linshot");
     style::init();
 
+    // clicking a "Screenshot saved" notification: open it in the editor, here
+    // and now. Handing it to another app instead leaves the desktop's startup
+    // notification (GNOME Wayland: a spinning cursor for 15 s) unanswered,
+    // since Linshot has no window of its own to answer it with.
     let open_file = gio::SimpleAction::new("open-file", Some(glib::VariantTy::STRING));
-    open_file.connect_activate(|_, v| {
-        if let Some(p) = v.and_then(|v| v.get::<String>()) {
-            let _ = gio::AppInfo::launch_default_for_uri(&gio::File::for_path(p).uri(), gio::AppLaunchContext::NONE);
-        }
-    });
+    {
+        let ctx = ctx.clone();
+        open_file.connect_activate(move |_, v| {
+            if let Some(p) = v.and_then(|v| v.get::<String>()).filter(|p| !p.is_empty()) {
+                handle(&ctx, Cmd::OpenFile(PathBuf::from(p)));
+            }
+        });
+    }
     app.add_action(&open_file);
 
     *ctx.tray.borrow_mut() = Some(tray::spawn(tx.clone()));
@@ -665,7 +680,9 @@ fn handle(ctx: &Rc<Ctx>, cmd: Cmd) {
         Cmd::OpenFolder => {
             let dir = PathBuf::from(config::shellexpand(&ctx.cfg.borrow().output_dir));
             let _ = std::fs::create_dir_all(&dir);
-            let _ = gio::AppInfo::launch_default_for_uri(&gio::File::for_path(dir).uri(), gio::AppLaunchContext::NONE);
+            if let Err(e) = launch_uri(&gio::File::for_path(dir).uri()) {
+                ctx.error(None, &format!("Could not open the screenshots folder: {e}"));
+            }
         }
         Cmd::Settings => settings::show(ctx),
         Cmd::Show => show_control(ctx),

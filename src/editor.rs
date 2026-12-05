@@ -1228,7 +1228,7 @@ pub fn open(ctx: &Rc<Ctx>, img: ImageSurface, title: Option<String>, pointer: Op
         let _ = e.ctx.tx.send_blocking(crate::Cmd::Settings);
     }));
     add_action("github", Box::new(|e| {
-        if let Err(err) = gio::AppInfo::launch_default_for_uri(crate::about::WEBSITE, gio::AppLaunchContext::NONE) {
+        if let Err(err) = crate::launch_uri(crate::about::WEBSITE) {
             e.ctx.error(Some(e.ui.win.upcast_ref()), &format!("Could not open {}: {err}", crate::about::WEBSITE));
         }
     }));
